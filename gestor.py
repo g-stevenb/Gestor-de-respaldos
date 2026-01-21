@@ -4,25 +4,77 @@ import math
 import shutil
 import zipfile
 import pyodbc
+import time
+import shutil
 from datetime import datetime
 from openpyxl import Workbook
 from pathlib import Path
 from collections import Counter
+from pathlib import Path
+
+def mover_seguro(origen, destino, intentos=3, espera=1):
+    for i in range(intentos):
+        try:
+            shutil.move(origen, destino)
+            return True
+        except PermissionError:
+            print(f"⚠ Archivo en uso: {os.path.basename(origen)} (reintento {i+1})")
+            time.sleep(espera)
+    return False
+
 
 #Conexion base de datos
-def conectar_sql():
-    return pyodbc.connect(
-        "DRIVER={ODBC Driver 17 for SQL Server};"
-        "SERVER=SBARRANTES\SQLEXPRESS;"
-        "DATABASE=OTIN_BK;"
-        "Trusted_Connection=yes;"
-    )
+# SQL_SERVER = "SBARRANTES\SQLEXPRESS"
+# SQL_DB = "OTIN_BK"
+server = r'SBARRANTES\SQLEXPRESS'
+database = 'OTIN_INVENTARIO'
+username = 'sa'
+password = 'Inei2126$__.'
 
+def conectar_sql():
+    # return pyodbc.connect(
+    #     f"DRIVER={{ODBC Driver 17 for SQL Server}};"
+    #     f"SERVER={SQL_SERVER};"
+    #     f"DATABASE={SQL_DB};"
+    #     "Trusted_Connection=yes;"
+    # )
+    try:
+        conn = pyodbc.connect(
+            f"DRIVER={{ODBC Driver 17 for SQL Server}};"
+            f"SERVER={server};"
+            f"DATABASE={database};"
+            f"UID={username};"
+            f"PWD={password};"
+            "TrustServerCertificate=yes;"
+        )
+        print("✅ Conexión exitosa a SQL Server")
+        cursor = conn.cursor()
+        print("✅ Conexión exitosa a SQL Server")
+    except Exception as e:
+        print("❌ Error de conexión:", e)
+        #exit()
+        return None
+
+#Existe CP en BD
+def cp_existe_en_bd(cp):
+    conn = conectar_sql()
+    if not conn:
+        return True
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT 1 FROM TB_AVANCE WHERE CP = ?",
+        cp
+    )
+    existe = cursor.fet
+
+#Barra progreso
 def barra_progreso(actual, total, largo=40):
     porcentaje = actual / total
     completado = int(largo * porcentaje)
     barra = "█" * completado + "░" * (largo - completado)
     print(f"\r[{barra}] {actual}/{total}", end="")
+    if actual == total:
+        print()  # salto de línea final
 
 #OPCION 1
 def copiar_archivos():
@@ -250,101 +302,84 @@ def buscar_cp_y_exportar():
         for cp in no_encontrados:
             print(f" - {cp}")
 
-#OPCION 5
+#============================
+#Validar consolidado
+#============================
 def validar_consolidado_avanzado():
-    ruta = Path(input("📁 Ruta del CONSOLIDADO: ").strip())
+    ruta_base = Path(input("📁 Ruta del CONSOLIDADO: ").strip())
 
-    if not ruta.exists():
+    if not ruta_base.exists():
         print("❌ La ruta no existe.")
         return
 
-    zips = list(ruta.glob("*.zip"))
+    # 🔁 Si existe carpeta ZIP, trabajar ahí
+    ruta_zip = ruta_base / "ZIP"
+    ruta_trabajo = ruta_zip if ruta_zip.exists() else ruta_base
+
+    print(f"\n🔍 Analizando ZIP en: {ruta_trabajo}\n")
+
+    zips = list(ruta_trabajo.glob("*.zip"))
 
     if not zips:
-        print("⚠ No se encontraron ZIP.")
+        print("⚠ No se encontraron archivos ZIP.")
         return
 
-    print(f"\n🔍 Analizando {len(zips)} archivos ZIP...\n")
+    print(f"📦 ZIP encontrados: {len(zips)}")
 
-    # ========= ESCENARIO 1: DUPLICADOS POR CP =========
+    # ================= DUPLICADOS POR CP =================
     cp_archivos = {}
-    for z in zips:
-        partes = z.name.split("_")
-        if len(partes) >= 3:
-            cp = partes[0]
-            cp_archivos.setdefault(cp, []).append(z.name)
-
     reporte_cps = []
 
-    print("🧾 VALIDACIÓN DE DUPLICADOS:")
+    for z in zips:
+        cp = z.name.split("_")[0]
+        cp_archivos.setdefault(cp, []).append(z.name)
+
+    print("\n🧾 VALIDACIÓN DE CP:")
+
     for cp, archivos in cp_archivos.items():
         estado = "UNICO"
         if len(archivos) > 1:
             estado = "DUPLICADO"
-            print(f"\n  ❌ CP DUPLICADO: {cp} ({len(archivos)} archivos)")
+            print(f"\n❌ CP DUPLICADO: {cp}")
             for a in archivos:
                 print(f"   - {a}")
 
         reporte_cps.append([cp, len(archivos), estado])
 
-    # ========= ESCENARIO 2: VALIDACIÓN INTERNA =========
+    # ================= VALIDACIÓN INTERNA =================
     zips_ok = []
     zips_invalidos = []
 
-    print("\n🧾 VALIDACIÓN INTERNA DE ZIP:")
+    print("\n🧾 VALIDACIÓN INTERNA ZIP:")
 
     for zip_file in zips:
         nombre = zip_file.name
-        partes = nombre.split("_")
-
-        if len(partes) < 3:
-            continue
-
-        cp = partes[0]
+        cp = nombre.split("_")[0]
 
         try:
             with zipfile.ZipFile(zip_file, "r") as z:
                 archivos = [a for a in z.namelist() if not a.endswith("/")]
 
-                if len(archivos) != 1:
-                    print(f"\n  ❌ ZIP INVÁLIDO (CP {cp}): contiene {len(archivos)} archivos internos")
-                    zips_invalidos.append([nombre, cp, "Más de un archivo interno"])
+                dbs = [a for a in archivos if a.lower().endswith(".db")]
+
+                if len(dbs) == 0:
+                    print(f"❌ {nombre} → No contiene .db")
+                    zips_invalidos.append([nombre, cp, "No contiene .db"])
                     continue
 
-                interno = Path(archivos[0]).name
-
-                if interno.lower().endswith(".zip"):
-                    print(f"\n❌ ZIP INVÁLIDO (CP {cp}): ZIP dentro de ZIP")
-                    zips_invalidos.append([nombre, cp, "ZIP dentro de ZIP"])
-                    continue
-
-                nombre_zip = zip_file.stem
-                if not interno.startswith(nombre_zip):
-                    print(f"\n❌ ZIP INVÁLIDO (CP {cp}): nombre interno no coincide")
-                    zips_invalidos.append([nombre, cp, "Nombre interno no coincide"])
+                if len(dbs) > 1:
+                    print(f"❌ {nombre} → Más de un .db")
+                    zips_invalidos.append([nombre, cp, "Más de un .db"])
                     continue
 
                 zips_ok.append([nombre, cp])
 
         except zipfile.BadZipFile:
-            print(f"\n❌ ZIP CORRUPTO (CP {cp})")
+            print(f"❌ {nombre} → ZIP corrupto")
             zips_invalidos.append([nombre, cp, "ZIP corrupto"])
-
-    # ========= EXPORTAR REPORTES =========
-    with open("reporte_cp_duplicados.csv", "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f, delimiter=";")
-        writer.writerow(["CP", "TOTAL_ARCHIVOS", "ESTADO"])
-        writer.writerows(reporte_cps)
-
-    with open("zips_correctos.csv", "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f, delimiter=";")
-        writer.writerow(["ARCHIVO", "CP"])
-        writer.writerows(zips_ok)
-
-    with open("zips_invalidos.csv", "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f, delimiter=";")
-        writer.writerow(["ARCHIVO", "CP", "ERROR"])
-        writer.writerows(zips_invalidos)
+        except PermissionError:
+            print(f"⚠ {nombre} → Archivo en uso")
+            zips_invalidos.append([nombre, cp, "Archivo en uso"])
 
     # ========= RESUMEN =========
     print("\n#############################")
@@ -354,13 +389,150 @@ def validar_consolidado_avanzado():
     print(f"❌ ZIP inválidos : {len(zips_invalidos)}")
     print(f"📄Total de CP analizados : {len(reporte_cps)}")
 
-    print("\n📁 Reportes generados:")
-    print(" - reporte_cp_duplicados.csv")
-    print(" - zips_correctos.csv")
-    print(" - zips_invalidos.csv")
+#============================
+#Validar ZIP + DB
+#============================
+def validar_consolidado_zip_db():
+    ruta = Path(input("📁 Ruta del CONSOLIDADO: ").strip())
 
+    if not ruta.exists():
+        print("❌ La ruta no existe.")
+        return
 
+    archivos = list(ruta.iterdir())
 
+    zips = [a for a in archivos if a.suffix.lower() == ".zip"]
+    dbs  = [a for a in archivos if a.suffix.lower() == ".db"]
+
+    if not zips and not dbs:
+        print("⚠ No se encontraron ZIP ni DB.")
+        return
+
+    print(f"\n🔍 Analizando {len(zips)} ZIP y {len(dbs)} DB...\n")
+
+    # INDEXAR POR CP
+    # ===============================
+    index_zip = {}
+    index_db = {}
+
+    def obtener_cp(nombre):
+        return nombre.split("_")[0]
+
+    for z in zips:
+        cp = obtener_cp(z.name)
+        index_zip.setdefault(cp, []).append(z)
+
+    for d in dbs:
+        cp = obtener_cp(d.name)
+        index_db.setdefault(cp, []).append(d)
+
+    # 1️ DUPLICADOS
+    # ===============================
+    print("🧾 VALIDACIÓN DE DUPLICADOS")
+
+    cps_duplicados = set()
+
+    for cp, lista in index_zip.items():
+        if len(lista) > 1:
+            cps_duplicados.add(cp)
+            print(f"\n❌ ZIP duplicado CP {cp}")
+            for a in lista:
+                print(f" - {a.name}")
+
+    for cp, lista in index_db.items():
+        if len(lista) > 1:
+            cps_duplicados.add(cp)
+            print(f"\n❌ DB duplicado CP {cp}")
+            for a in lista:
+                print(f" - {a.name}")
+
+    # 2 VALIDACIÓN INTERNA ZIP
+    # ===============================
+    print("\n🧾 VALIDACIÓN INTERNA ZIP")
+
+    zip_invalidos = []
+
+    for cp, lista in index_zip.items():
+        for zip_file in lista:
+            try:
+                with zipfile.ZipFile(zip_file, "r") as z:
+                    archivos = [a for a in z.namelist() if not a.endswith("/")]
+
+                    if len(archivos) != 1:
+                        print(f"❌ ZIP inválido CP {cp} → {len(archivos)} archivos internos")
+                        zip_invalidos.append([cp, zip_file.name, "Múltiples archivos"])
+                        continue
+
+                    interno = Path(archivos[0]).name
+
+                    if interno.lower().endswith(".zip"):
+                        print(f"❌ ZIP inválido CP {cp} → ZIP dentro de ZIP")
+                        zip_invalidos.append([cp, zip_file.name, "ZIP dentro de ZIP"])
+                        continue
+
+            except zipfile.BadZipFile:
+                print(f"❌ ZIP corrupto CP {cp}")
+                zip_invalidos.append([cp, zip_file.name, "ZIP corrupto"])
+
+    # 3 RESUMEN FINAL
+    # ===============================
+    print("\n==============================")
+    print("📊 RESUMEN FINAL")
+    print("==============================")
+    print(f"❌ CP duplicados      : {len(cps_duplicados)}")
+    # print(f"❌ ZIP sin DB         : {len(zip_sin_db)}")
+    # print(f"❌ DB sin ZIP         : {len(db_sin_zip)}")
+    print(f"❌ ZIP inválidos      : {len(zip_invalidos)}")
+    # print("📄 Reporte generado  : reporte_errores_consolidado.csv")
+
+#============================
+# Separar ZIP y DB
+#============================
+def separar_zip_db():
+    ruta = Path(input("📁 Ruta del CONSOLIDADO: ").strip())
+
+    if not ruta.exists():
+        print("❌ La ruta no existe.")
+        return
+
+    carpeta_zip = ruta / "ZIP"
+    carpeta_db  = ruta / "DB"
+
+    carpeta_zip.mkdir(exist_ok=True)
+    carpeta_db.mkdir(exist_ok=True)
+
+    archivos = list(ruta.iterdir())
+
+    total = len(archivos)-2
+    procesados = 0
+
+    print(f"\n📦 Separando {total} archivos...\n")
+
+    for archivo in archivos:
+        if archivo.is_dir():
+            continue
+
+        destino = None
+
+        if archivo.suffix.lower() == ".zip":
+            destino = carpeta_zip / archivo.name
+
+        elif archivo.suffix.lower() == ".db":
+            destino = carpeta_db / archivo.name
+
+        if destino:
+            ok = mover_seguro(str(archivo), str(destino))
+
+            if ok:
+                print(f"✔ Movido: {archivo.name}")
+            else:
+                print(f"❌ No se pudo mover: {archivo.name}")
+
+        # procesados += 1
+        # barra_progreso(procesados, total)
+
+    print("\n\n✅ Proceso de separación finalizado.")
+    print(f"📄 Archivos movidos: {total}")
 
 def menu():
     while True:
@@ -368,31 +540,43 @@ def menu():
         print("\n==============================")
         print("   GESTOR DE ARCHIVOS 2.0")
         print("==============================")
-        print("1 Validar consolidado")
-        print("2 Copiar archivos ZIP")
-        print("3 Buscar CP en el consolidado")
-        print("4 Generar archivo CSV")
-        print("5 Generar archivo Excel(CORREO)")
-        print("6 Salir")
+        print("1 Separar ZIP y DB")
+        print("2 Validar consolidado")
+        print("3 Copiar archivos ZIP")
+        print("4 Buscar CP en el consolidado")
+        print("5 Generar archivo CSV")
+        print("6 Generar archivo Excel(CORREO)")
+        # print("7 sql")
+        print("7 Validar ZIP + DB ")
+        print("8 Salir")
 
         opcion = input("👉 Elige una opción: ").strip()
 
         if opcion == "1":
+            separar_zip_db()
+        
+        if opcion == "2":
             validar_consolidado_avanzado()
 
-        elif opcion == "2":
+        elif opcion == "3":
             copiar_archivos()
             
-        elif opcion == "3":
+        elif opcion == "4":
             buscar_cp_y_exportar()
             
-        elif opcion == "4":
+        elif opcion == "5":
             generar_csv()
 
-        elif opcion == "5":
+        elif opcion == "6":
             generar_excel()
 
-        elif opcion == "6":
+        elif opcion == "2468":
+            conectar_sql()
+        
+        elif opcion == "7":
+            validar_consolidado_zip_db()
+
+        elif opcion == "8":
             print("👋 Saliendo...")
             break
         else:
