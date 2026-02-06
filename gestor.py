@@ -4,6 +4,7 @@ import math
 import shutil
 import zipfile
 import pyodbc
+import tempfile
 from datetime import datetime
 from openpyxl import Workbook
 from pathlib import Path
@@ -85,7 +86,6 @@ def generar_csv():
 
     archivos_zip = []
 
-    # 🔍 Recorre carpetas y subcarpetas
     for raiz, carpetas, archivos in os.walk(ruta):
         for archivo in archivos:
             if archivo.lower().endswith(".zip"):
@@ -100,25 +100,38 @@ def generar_csv():
 
     with open(nombre, mode="w", newline="", encoding="utf-8") as archivo_csv:
         writer = csv.writer(archivo_csv, delimiter=";")
-        writer.writerow(["CP", "PESO_KB"])
+        writer.writerow(["TIPO_CENSO", "CP", "PESO_KB"])
 
         print(f"\n📄 Generando CSV ({total} archivos)...\n")
 
         for ruta_completa in archivos_zip:
-            try:
-                archivo = os.path.basename(ruta_completa)
+            archivo = os.path.basename(ruta_completa)
+            nombre_sin_zip = archivo[:-4]  # quitar .zip
+            partes = nombre_sin_zip.split("_")
 
-                cp = archivo.split("_")[0]
-                size_bytes = os.path.getsize(ruta_completa)
-                size_kb = math.ceil(size_bytes / 1024)
+            # Valores por defecto
+            tipo_censo = "DESCONOCIDO"
+            cp = ""
 
-                writer.writerow([cp, size_kb])
+            # Casos válidos
+            if len(partes) >= 4 and partes[0] in ("PSV", "VC","CI"):
+                tipo_censo = partes[0]
+                cp = partes[1]
+            elif len(partes) >= 3:
+                cp = partes[0]
 
-                contador += 1
-                barra_progreso(contador, total)
+            # Validar CP (6 dígitos)
+            if not (cp.isdigit() and len(cp) == 6):
+                print(f"⚠ CP inválido, se omite: {archivo}")
+                continue
 
-            except Exception as e:
-                print(f"\n⚠ Error con {archivo}: {e}")
+            size_bytes = os.path.getsize(ruta_completa)
+            size_kb = math.ceil(size_bytes / 1024)
+
+            writer.writerow([tipo_censo, cp, size_kb])
+
+            contador += 1
+            barra_progreso(contador, total)
 
     print("\n✅ Archivo CSV generado correctamente:")
     print(os.path.abspath(nombre))
@@ -359,6 +372,104 @@ def validar_consolidado_avanzado():
     print(" - zips_correctos.csv")
     print(" - zips_invalidos.csv")
 
+#CAMBIAR ESTRUCTURA
+#Normalizar
+def normalizar_nombre(nombre):
+    """
+    Elimina cualquier prefijo antes de CP_
+    """
+    idx = nombre.find("CP_")
+    if idx == -1:
+        return None
+    return nombre[idx:]
+
+def procesar_zip_a_subcarpeta(ruta_zip, carpeta_destino):
+    nombre_zip = os.path.basename(ruta_zip)
+
+    if not nombre_zip.endswith(".zip") or "_" not in nombre_zip:
+        return
+
+    # Quitar prefijo (CPV_, PSV_, CI_, VC_)
+    nuevo_nombre_zip = nombre_zip.split("_", 1)[1]
+    ruta_nuevo_zip = os.path.join(carpeta_destino, nuevo_nombre_zip)
+
+    os.makedirs(carpeta_destino, exist_ok=True)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        # Extraer ZIP original
+        with zipfile.ZipFile(ruta_zip, 'r') as z:
+            z.extractall(tmpdir)
+
+        # Renombrar DB interno
+        for f in os.listdir(tmpdir):
+            if f.endswith(".db") and "_" in f:
+                nuevo_db = f.split("_", 1)[1]
+                os.rename(
+                    os.path.join(tmpdir, f),
+                    os.path.join(tmpdir, nuevo_db)
+                )
+
+        # Crear ZIP en carpeta Procesado
+        with zipfile.ZipFile(ruta_nuevo_zip, 'w', zipfile.ZIP_DEFLATED) as z:
+            for f in os.listdir(tmpdir):
+                z.write(os.path.join(tmpdir, f), f)
+
+    print(f"✅ Generado: Procesado/{nuevo_nombre_zip}")
+
+def procesar_carpeta_origen(ruta_origen):
+    carpeta_procesado = os.path.join(ruta_origen, "Procesado")
+
+    for archivo in os.listdir(ruta_origen):
+        if archivo.endswith(".zip") and "_" in archivo:
+            ruta_zip = os.path.join(ruta_origen, archivo)
+            procesar_zip_a_subcarpeta(ruta_zip, carpeta_procesado)
+
+# def renombrar_zip_y_db_generico(ruta_zip, eliminar_original=True):
+#     nombre_zip = os.path.basename(ruta_zip)
+
+#     if not nombre_zip.endswith(".zip") or "_" not in nombre_zip:
+#         print("❌ Archivo inválido:", nombre_zip)
+#         return
+
+#     # Quitar prefijo (todo antes del primer "_")
+#     nuevo_nombre_zip = nombre_zip.split("_", 1)[1]
+#     ruta_nuevo_zip = os.path.join(os.path.dirname(ruta_zip), nuevo_nombre_zip)
+
+#     with tempfile.TemporaryDirectory() as tmpdir:
+#         # Extraer ZIP
+#         with zipfile.ZipFile(ruta_zip, 'r') as z:
+#             z.extractall(tmpdir)
+
+#         # Renombrar .db interno
+#         for archivo in os.listdir(tmpdir):
+#             if archivo.endswith(".db") and "_" in archivo:
+#                 nuevo_db = archivo.split("_", 1)[1]
+#                 os.rename(
+#                     os.path.join(tmpdir, archivo),
+#                     os.path.join(tmpdir, nuevo_db)
+#                 )
+
+#         # Crear nuevo ZIP
+#         with zipfile.ZipFile(ruta_nuevo_zip, 'w', zipfile.ZIP_DEFLATED) as z:
+#             for archivo in os.listdir(tmpdir):
+#                 z.write(os.path.join(tmpdir, archivo), archivo)
+
+#     if eliminar_original:
+#         os.remove(ruta_zip)
+
+#     print(f"✅ {nombre_zip} → {nuevo_nombre_zip}")
+
+# def procesar_ruta(ruta):
+#     if os.path.isfile(ruta) and ruta.endswith(".zip"):
+#         renombrar_zip_y_db_generico(ruta)
+
+#     elif os.path.isdir(ruta):
+#         for archivo in os.listdir(ruta):
+#             if archivo.endswith(".zip") and "_" in archivo:
+#                 renombrar_zip_y_db_generico(os.path.join(ruta, archivo))
+
+#     else:
+#         print("❌ Ruta inválida")
 
 
 
@@ -373,7 +484,8 @@ def menu():
         print("3 Buscar CP en el consolidado")
         print("4 Generar archivo CSV")
         print("5 Generar archivo Excel(CORREO)")
-        print("6 Salir")
+        print("6 Renombrar")
+        print("7 Salir")
 
         opcion = input("👉 Elige una opción: ").strip()
 
@@ -393,6 +505,11 @@ def menu():
             generar_excel()
 
         elif opcion == "6":
+            ruta = input("Ingrese ruta (ZIP o carpeta): ")
+            procesar_carpeta_origen(ruta)
+            # procesar_ruta(ruta)
+
+        elif opcion == "7":
             print("👋 Saliendo...")
             break
         else:
