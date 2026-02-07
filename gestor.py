@@ -148,47 +148,69 @@ def generar_excel():
     ws = wb.active
     ws.title = "Reporte"
 
-    # Cabeceras
     ws.append([
-        "N°", "SEDE", "Nombre", "CP",
-        "RUTA", "Tamaño_KB", "Fecha"
+        "N°", "SEDE", "NOMBRE", "TIPO CENSO", "CP",
+        "RUTA", "TAMAÑO_KB", "FECHA"
     ])
 
     contador = 1
 
     for archivo in os.listdir(ruta):
-        if archivo.endswith(".zip"):
-            ruta_completa = os.path.join(ruta, archivo)
+        if not archivo.endswith(".zip"):
+            continue
 
-            cp = archivo.split("_")[0]
+        ruta_completa = os.path.join(ruta, archivo)
+        nombre = Path(archivo).stem  # SIN .zip
+        partes = nombre.split("_")
 
-            # Fecha desde nombre: 22122025
-            fecha_raw = archivo.split("_")[1]  # 22122025
+        # --------- LOGICA CORRECTA ---------
+        if len(partes) == 4:
+            # PREFIJO_CP_FECHA_HORA.zip
+            tipo_censo = partes[0]
+            cp = partes[1]
+            fecha_raw = partes[2]
+
+        elif len(partes) == 3:
+            # CP_FECHA_HORA.zip → CPV por default
+            tipo_censo = "CPV"
+            cp = partes[0]
+            fecha_raw = partes[1]
+
+        else:
+            # Formato no válido
+            continue
+        # ----------------------------------
+
+        # Validar FECHA
+        try:
             fecha_dt = datetime.strptime(fecha_raw, "%d%m%Y")
+        except ValueError:
+            print(f"❌ Fecha inválida en archivo: {archivo}")
+            continue
 
-            dia = fecha_dt.strftime("%d")
-            mes = fecha_dt.strftime("%m")
-            fecha_formato = fecha_dt.strftime("%d/%m/%Y")
+        dia = fecha_dt.strftime("%d")
+        mes = fecha_dt.strftime("%m")
+        fecha_formato = fecha_dt.strftime("%d/%m/%Y")
 
-            # Ruta dinámica
-            ruta_dinamica = fr"\\vm-filedata\CODPATRMANUAL\Avance_{dia}_{mes}"
+        ruta_dinamica = fr"\\vm-zion\CODPATRMANUAL\Avance_{dia}_{mes}\{tipo_censo}"
+        size_kb = math.ceil(os.path.getsize(ruta_completa) / 1024)
 
-            size_kb = math.ceil(os.path.getsize(ruta_completa) / 1024)
-            
-            ws.append([
-                contador,
-                "LIMA METROPOLITANA",
-                archivo,
-                cp,
-                ruta_dinamica,
-                size_kb,
-                fecha_formato
-            ])
+        ws.append([
+            contador,
+            "LIMA METROPOLITANA",
+            archivo,
+            tipo_censo,
+            cp,
+            ruta_dinamica,
+            size_kb,
+            fecha_formato
+        ])
 
-            contador += 1
+        contador += 1
 
     wb.save(nombre_excel)
     print("✅ Excel generado correctamente")
+
 
 # OPCION 4
 def buscar_cp_y_exportar():
@@ -483,7 +505,7 @@ def menu():
         print("2 Copiar archivos ZIP")
         print("3 Buscar CP en el consolidado")
         print("4 Generar archivo CSV")
-        print("5 Generar archivo Excel(CORREO)")
+        print("5 Generar archivo Excel")
         print("6 Renombrar")
         print("7 Salir")
 

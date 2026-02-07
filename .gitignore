@@ -20,6 +20,5 @@ __pycache__/
 .DS_Store
 
 # Archivos CSV generados por scripts
-Avance_*.csv
-reporte_*.csv
-zips_*.csv
+*.csv
+*.xlsx
